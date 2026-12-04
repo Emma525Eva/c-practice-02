@@ -150,3 +150,68 @@ else
 - 有 setuid，但是没有执行权限：`S`
 - 没有 setuid，但是有执行权限：`x`
 - 两者都没有：`-`
+
+
+  #### 3.获取用户名和组名
+
+```c
+struct passwd *user=getpwuid(file->st.st_uid);
+struct group *group=getgrgid(file->st.st_gid);
+// 保存用户名和组名
+char username_buffer[32];
+char groupname_buffer[32];
+const char *username;
+const char *groupname;
+// 获取用户名，如果不存在则显示 UID 数字
+if(user != NULL)
+{
+    username=user->pw_name;
+}
+else
+{
+    snprintf(username_buffer,sizeof(username_buffer),"%u",
+             (unsigned int)file->st.st_uid);
+    username=username_buffer;
+}
+// 获取组名，如果不存在则显示 GID 数字
+if(group != NULL)
+{
+    groupname=group->gr_name;
+}
+else
+{
+    snprintf(groupname_buffer,sizeof(groupname_buffer),"%u",
+             (unsigned int)file->st.st_gid);
+    groupname=groupname_buffer;
+}
+```
+
+```c
+snprintf(username_buffer,sizeof(username_buffer),"%u",
+         (unsigned int)file->st.st_uid);
+```
+
+就把 UID 转换成字符串。
+
+> snprintf是安全版格式化输出函数，作用：把数字，变量按格式拼成字符串，存到指定的字符数组里，而不是打印到屏幕上。
+>
+> 原型：
+>
+> ```c
+> int sprintf(char *str,size_t size,const char *format,...)
+> ```
+>
+> 参数：
+>
+> - str：存放结果的缓冲区（字符数组）
+>
+> - size：缓冲区最大字节数（一般写sizeof(缓冲区)）
+>
+> - format：格式串，和printf一样
+>
+> - 后面是要填充的变量
+
+- username_buffer：字符数组，用来保存结果
+- sizeof(username_buffer)：限制最多写入多少，防止溢出，这就是它比sprintf安全的地方
+- "%u"：按无符号十进制整数输出
+- file->st.st_uid：stat结构体里的用户ID（uid），强转成unsigned int匹配%u
