@@ -522,3 +522,94 @@ else
 - `ret < 0`：格式化发生错误。
 - `ret >= sizeof(str)`：缓冲区不够，结果被截断。
 - 其他情况：格式化结果完整写入。
+
+#### 6.**scandir()**
+
+在 Linux C 语言中，`opendir()` 和 `readdir()` 是一组用于读取目录内容的函数，可以用`scandir()`替代它们。
+
+`scandir()` 可以一次性读取目录中的所有条目，并且可以排序。
+
+**1.函数原型**
+
+```c
+#include <dirent.h>
+int scandir(
+    const char *dirp,
+    struct dirent ***namelist,
+    int (*filter)(const struct dirent *),
+    int (*compar)(const struct dirent **, const struct dirent **)
+);
+```
+
+参数解释：
+
+| 参数       | 含义               |
+| ---------- | ------------------ |
+| `dirp`     | 要读取的目录路径   |
+| `namelist` | 保存目录条目的数组 |
+| `filter`   | 过滤目录条目的函数 |
+| `compar`   | 排序函数           |
+
+例如：
+
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <dirent.h>
+int main(void)
+{
+    struct dirent **namelist;
+    int n = scandir(".", &namelist, NULL, alphasort);
+    if (n < 0){
+        perror("scandir");
+        return 1;
+    }
+    for (int i = 0; i < n; i++)
+    {
+        printf("%s\n", namelist[i]->d_name);
+        free(namelist[i]);
+    }
+    free(namelist);
+    return 0;
+}
+```
+
+这里：
+
+- `"."` 表示当前目录。
+- `NULL` 表示不进行过滤。
+- `alphasort` 表示按照字母顺序排序。
+- `namelist[i]->d_name` 是目录项的名称。
+- 最后需要释放内存，避免内存泄漏。
+
+**优点：** 可以直接获取所有目录项，还能排序。
+
+**缺点：** 会一次性分配内存，如果目录很大，会占用较多内存。
+
+```c
+DIR *dir = opendir(path);
+struct dirent *entry;
+while ((entry = readdir(dir)) != NULL)
+{
+    printf("%s\n", entry->d_name);
+}
+closedir(dir);
+```
+
+如果改成 `scandir()`，就可以写成：
+
+```c
+struct dirent **namelist;
+int n = scandir(path, &namelist, NULL, alphasort)
+if (n < 0{
+    perror("scandir");
+    return;
+
+for (int i = 0; i < n; i++)
+{
+    printf("%s\n", namelist[i]->d_name);
+    free(namelist[i]);
+}
+free(namelist);
+```
+
