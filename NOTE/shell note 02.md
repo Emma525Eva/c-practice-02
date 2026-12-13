@@ -594,3 +594,446 @@ gcc process.c -o process
 - 父进程通过 `fork()` 的返回值获取子进程 PID。
 - 子进程通过 `getpid()` 获取自己的 PID。
 - 子进程通过 `getppid()` 获取父进程 PID。
+
+  #### 4.`fork()`创建的子进程拥有自己的内存空间
+
+例如：
+
+```c
+#include <stdio.h>
+#include <unistd.h>
+int main(void)
+{
+    int num = 10;
+    pid_t pid = fork();
+    if (pid == 0){
+        num = 100;
+        printf("子进程 num = %d\n", num);
+    }
+    else if (pid > 0){
+        printf("父进程 num = %d\n", num);
+    }
+    return 0;
+}
+```
+
+可能输出：
+
+```c
+子进程 num = 100
+父进程 num = 10
+```
+
+因为父进程和子进程拥有相互独立的虚拟地址空间。
+
+虽然子进程刚创建时，拥有父进程内存内容的逻辑副本，但修改子进程的变量不会影响父进程。
+
+Linux 通常使用一种技术：**写时复制（Copy-On-Write，COW）。**
+
+简单理解：
+
+- fork 刚完成时，父子进程可以共享相同的物理内存页。
+- 当其中一个进程尝试修改内存时，内核再复制相应的内存页。
+- 父子进程最终拥有互不影响的内存内容。
+
+所以` fork()` 并不意味着立即复制整个进程的所有物理内存。
+
+### 7.`exec()`系列：执行其他程序
+
+#### 1.`exec()`是什么
+
+`exec()`系列函数的作用是：**让当前进程执行另一个程序，替换当前进程原来的程序映像。**
+
+例如：
+
+```c
+execlp("ls","ls","-l",NULL);
+```
+
+表示让当前程序执行：
+
+```bash
+ls -l
+```
+
+注意：`exec()`不会创建新的进程，它只是让当前进程换成另一个程序。
+
+例如，原来：
+
+```
+PID 1000
+程序：my_program        
+```
+
+执行：
+
+```bash
+execlp("ls", "ls", "-l", NULL);
+```
+
+之后：
+
+```
+PID 1000
+程序：ls
+```
+
+PID 没有改变。改变的是进程正在执行的程序。
+
+#### 2.为什么叫`exec()`系列
+
+因为它并不只有一个函数，而是一组函数。
+
+常见的有：
+
+| 函数     | 主要特点                             |
+| -------- | ------------------------------------ |
+| execl()  | 参数通过列表传递                     |
+| execv()  | 参数通过数组传递                     |
+| execlp() | 可以通过PATH搜索程序                 |
+| execvp() | 数组传参，可以通过PATH搜索           |
+| execle() | 列表传参，可以指定环境变量           |
+| execve() | 底层系统调用接口，指定参数和环境变量 |
+
+它们最终都用于执行另一个程序。
+
+#### 3.`execlp()`详细讲解
+
+函数原型：
+
+```c
+#include <unistd.h>
+int execlp(const char *file,const char *arg,...,(char *)NULL);
+```
+
+例如：
+
+```c
+execlp("ls", "ls", "-l", NULL);
+```
+
+逐个分析：
+
+```c
+execlp(
+    "ls",    // 要执行的程序名称
+    "ls",    // argv[0]
+    "-l",    // argv[1]
+    NULL     // 参数结束标志
+);
+```
+
+第一个 `"ls"` 表示要查找并执行的程序。
+
+第二个 `"ls"` 是传给程序的 `argv[0]`，通常表示程序名称。
+
+`"-l"` 是传给 ls 的第一个实际命令行参数。
+
+`NULL` 表示参数列表结束。
+
+为什么使用 `execlp()` 而不是直接执行 `"ls"` 文件路径？
+
+因为 `p` 表示会按照环境变量 `PATH` 搜索可执行程序。
+
+所以：
+
+```c
+execlp("ls", "ls", "-l", NULL);
+```
+
+可以找到系统中的 `ls`。
+
+而：
+
+```c
+execl("/bin/ls", "ls", "-l", NULL);
+```
+
+则指定了明确的路径。
+
+#### 4.`exec()`执行成功后，会发生什么
+
+`exec()`执行成功后，不会返回原来的C代码。
+
+例如：
+
+```c
+#include <stdio.h>
+#include <unistd.h>
+int main(void)
+{
+    printf("准备执行 ls\n");
+    execlp("ls", "ls", "-l", NULL);
+    printf("执行结束\n");
+    return 0;
+}
+```
+
+如果 `execlp()` 成功执行，那么：
+
+```c
+printf("执行结束\n");
+```
+
+不会执行。
+
+因为原来的程序映像已经被替换了。
+
+但是，如果执行失败，`execlp()` 会返回 `-1`，原程序会继续执行。
+
+因此实际编程时应该这样写：
+
+```c
+execlp("ls", "ls", "-l", NULL);
+perror("execlp");
+```
+
+这里 `perror()` 用于输出执行失败的原因。
+
+### 8.`wait()`：等待子进程结束
+
+#### 1.`wait()`是什么
+
+函数原型：
+
+```c
+#include <sys/types.h>
+#include <sys/wait.h>
+pid_t wait(int *status);
+```
+
+作用：**等待一个子进程结束，并获取它的推出信息。**
+
+例如：
+
+```c
+wait(NULL)
+```
+
+表示：等待任意一个子进程结束，不需要获取退出状态信息。
+
+#### 2.为什么需要`wait()`
+
+```c
+#include <stdio.h>
+#include <unistd.h>
+int main(void)
+{
+    pid_t pid = fork();
+    if (pid == 0){
+        printf("子进程正在执行\n");
+        sleep(3);
+        printf("子进程执行完毕\n");
+    }
+    else if (pid > 0){
+        printf("父进程执行完毕\n");
+    }
+    return 0;
+}
+```
+
+这里父进程没有等待子进程。可能出现：
+
+```
+父进程执行完毕
+子进程正在执行
+```
+
+父进程先结束了，子进程还在运行。
+
+如果希望父进程等待子进程，就使用：
+
+```c
+wait(NULL);
+```
+
+修改为：
+
+```c
+#include <stdio.h>
+#include <unistd.h>
+#include <sys/wait.h>
+int main(void)
+{
+    pid_t pid = fork();
+    if (pid == 0){
+        printf("子进程正在执行\n");
+        sleep(3);
+        printf("子进程执行完毕\n");
+    }
+    else if (pid > 0){
+        wait(NULL);
+        printf("父进程执行完毕\n");
+    }
+    return 0;
+}
+```
+
+这时执行顺序一定是：
+
+```
+子进程正在执行
+等待 3 秒
+子进程执行完毕
+父进程执行完毕
+```
+
+这里要理解：
+
+父进程调用 `wait()` 后，如果子进程还没有结束，父进程就会阻塞等待。
+
+如果子进程已经结束，`wait()` 可以立即返回。
+
+#### 3.`wait()`的返回值
+
+`wait()`返回：
+
+- 成功：返回被回收的子进程PID
+- 失败：返回-1
+
+如果传入：
+
+```c
+wait(NULL);
+```
+
+父进程只关心子进程是否结束，不关心它的退出状态。
+
+### 9.`waitpid()`：等待指定子进程
+
+`wait()`可以等待任意一个子进程。
+
+#### 1.函数原型
+
+```c
+#include <sys/types.h>
+#include <sys/wait.h>
+pid_t waitpid(pid_t pid,int *status,int options);
+```
+
+参数：
+
+- `pid`:指定等待哪个子进程
+- `status`:获取子进程退出信息
+- `options`:控制等待方式
+
+#### 2.`pid`参数
+
+常见取值：
+
+| pid参数 | 含义                                     |
+| ------- | ---------------------------------------- |
+| 大于0   | 等待PID等于该值的子进程                  |
+| -1      | 等待任意一个子进程，效果类似wait()       |
+| 0       | 等待与调用进程同一个进程组中的任意子进程 |
+| 小于-1  | 等待进程组ID等于该值绝对值的子进程       |
+
+#### 3.`options`参数
+
+常用：
+
+- `0`：表示阻塞等待
+- `WNOHANG`：表示非阻塞等待
+
+非阻塞：
+
+假设子进程还没有执行完：
+
+```c
+waitpid(pid, NULL, WNOHANG);
+```
+
+父进程不会一直等待，而是立即返回。
+
+如果子进程还没有结束，返回值为0.
+
+#### 4.`waitpid()`示例
+
+```c
+#include <stdio.h>
+#include <unistd.h>
+#include <sys/wait.h>
+int main(void)
+{
+    pid_t pid = fork();
+    if (pid < 0){
+        perror("fork");
+        return 1;
+    }
+    if (pid == 0){
+        printf("子进程开始执行\n");
+        sleep(3);
+        printf("子进程结束\n");
+        return 0;
+    }
+    printf("父进程等待子进程\n");
+    waitpid(pid, NULL, 0);
+    printf("父进程继续执行\n");
+    return 0;
+}
+```
+
+注意：
+
+```
+waitpid(pid, NULL, 0);
+```
+
+这里的 `pid` 是父进程通过 `fork()` 得到的子进程 PID。
+
+所以父进程等待的就是这个指定的子进程。
+
+#### 5.如何获取子进程的退出状态
+
+```c
+#include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
+#include <sys/wait.h
+int main(void)
+{
+    pid_t pid = fork();
+    if (pid < 0){
+        perror("fork");
+        return 1;
+    }
+    if (pid == 0){
+        exit(5);
+    }
+    int status;
+    waitpid(pid, &status, 0)
+    if (WIFEXITED(status)){
+        printf("子进程正常退出\n");
+        printf("退出码：%d\n", WEXITSTATUS(status));
+    }
+    return 0;
+}
+```
+
+输出：
+
+```
+子进程正常退出
+退出码：5
+```
+
+这里出现两个重要宏：
+
+**WIFEXITED(status)**
+
+判断子进程是否正常退出。
+
+**WEXITSTATUS(status)**
+
+获取子进程正常退出时的退出码。
+
+还有两个常用宏：
+
+| 宏                  | 作用                         |
+| ------------------- | ---------------------------- |
+| WIFSIGNALED(status) | 判断子进程是否被信号终止     |
+| WTERMSIG(status)    | 获取导致子进程终止的信号编号 |
+
+例如：
+
+如果子进程被 `SIGKILL` 终止，那么就不是正常调用 `return` 或 `exit()` 结束的。
