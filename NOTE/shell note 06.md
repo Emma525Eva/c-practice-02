@@ -343,7 +343,7 @@ char *getenv(const char *name);
 - 找到：返回环境变量值的字符串指针。
 - 没找到：返回 `NULL`。
 
-## **3. 示例：获取 HOME**
+#### 3. 示例：获取 HOME
 
 ```c
 #include <stdio.h>
@@ -562,7 +562,7 @@ int unsetenv(const char *name);
 - 成功：`0`
 - 失败：`-1`
 
-## **2. 示例**
+#### 2. 示例
 
 ```c
 #include <stdio.h>
@@ -812,31 +812,25 @@ else{
 
 **执行前**
 
-**Shell 父进程**
+​        **Shell 父进程**
 
-当前目录：`/home/emma`
+​        当前目录：`/home/emma`
 
 fork()**创建子进程**
 
-**父进程**
+​       **父进程**                        **子进程**
 
-Shell
+​        Shell                          cd 命令
 
-/home/emma
+​        /home/emma         /tmp
 
-**子进程**
-
-cd 命令
-
-/tmp
-
-子进程调用 chdir("/tmp")，只改变自己的工作目录。
+ 子进程调用 `chdir("/tmp")`，只改变自己的工作目录。
 
 **子进程退出后**
 
-**Shell 父进程**
+​      **Shell 父进程**
 
-仍然是 /home/emma
+​      仍然是 /home/emma
 
 所以：
 
@@ -904,3 +898,230 @@ chdir(args[1]);
 直接改变 Shell 自己的工作目录。
 
 **注意：** 这是一个简化示例。正式实现还需要处理 `HOME` 不存在、参数数量、路径错误等情况。
+
+### 9.Shell内置命令
+Shell内置命令就是：**不需要创建子进程执行，而是由Shell自己直接处理的命令。**
+
+常见的内置命令有：
+
+| 命令   | 作用         | 主要使用的函数 |
+| ------ | ------------ | -------------- |
+| cd     | 切换目录     | chdir()        |
+| pwd    | 显示当前目录 | getcwd()       |
+| exit   | 退出Shell    | exit()         |
+| export | 设置环境变量 | setenv()       |
+| unset  | 删除环境变量 | unsetenv()     |
+
+#### 1.cd——切换目录
+
+用户输入：
+
+```bash
+cd /home
+```
+
+Shell调用：
+
+```c
+chdir("/home");
+```
+
+如果只输入：
+
+```bash
+cd
+```
+
+通常切换到：
+
+```c
+getenv("HOME");
+```
+
+#### 2.pwd——显示当前目录
+
+用户输入：
+
+```bash
+pwd
+```
+
+Shell调用：
+
+```c
+char path[1024];
+if(getcwd(path,sizeof(path))!=NULL){
+ printf("%s\n",path);
+}
+```
+
+> getcwd 函数原型：
+>
+> ```c
+> char *getcwd(char *buf,size_t size);
+> ```
+>
+> 参数：
+>
+> - `path`:存放当前工作目录的缓冲区地址，`getcwd`会把获取到的目录路径写入这个数组。
+> - `sizeof(path)`：缓冲区总字节数。
+
+注意：`pwd`也可以作为外部程序存在，但Shell自己实现一个内置版本更方便。
+
+#### 3.exit——退出Shell
+
+用户输入：
+
+```bash
+exit
+```
+
+Shell可以调用：
+
+```c
+exit(0);
+```
+
+退出当前Shell进程。
+
+如果是自己写的Shell，通常还需要结束主循环。
+
+#### 4.export——设置环境变量
+
+用户输入：
+
+```bash
+export NAME=Emma
+```
+
+Shell需要解析出：
+
+```
+变量名：NAME
+变量值：Emma
+```
+
+然后调用：
+
+```c
+setenv("NAME","Emma",1);
+```
+
+以后由 Shell 创建的子进程就可以通过：
+
+```c
+getenv("NAME");
+```
+
+获取这个变量。
+
+#### 5. unset —— 删除环境变量
+
+用户输入：
+
+```bash
+unset NAME
+```
+
+Shell 调用：
+
+```c
+unsetenv("NAME");
+```
+
+删除环境变量。
+
+### 10.PATH：Shell 如何找到 ls、gcc、grep
+
+假设在终端输入：
+
+```bash
+ls
+```
+
+为什么 Linux 知道要执行哪个 `ls`？
+
+因为环境变量：
+
+```
+PATH
+```
+
+例如：
+
+```
+PATH=/usr/local/bin:/usr/bin:/bin
+```
+
+当执行：
+
+```c
+execvp("ls", args);
+```
+
+系统会根据 PATH 查找可执行文件。
+
+可能找到：
+
+```
+/usr/bin/ls
+```
+
+然后执行它。
+#### 1. 如果没有 PATH 会怎样
+
+假设执行：
+
+```c
+execvp("myprogram", args);
+```
+
+但是 PATH 中没有对应程序所在目录。
+
+那么执行就会失败。通常：
+
+```c
+execvp()
+```
+
+返回 `-1`，并设置 `errno`。
+
+#### 2. 为什么有时候需要写 ./
+
+假设当前目录中有一个程序：
+
+```
+myprogram
+```
+
+直接执行：
+
+```bash
+myprogram
+```
+
+可能会提示：
+
+```
+command not found
+```
+
+因为当前目录通常不在 PATH 中。所以需要：
+
+```bash
+./myprogram
+```
+
+这里：
+
+- `.`: 表示当前目录。
+- `/` :表示路径分隔符。
+- `./myprogram` :表示当前目录中的 `myprogram`。
+
+例如：
+
+```c
+execvp("./myprogram", args);
+```
+
+这时就不需要通过 PATH 搜索这个程序，而是直接执行指定相对路径。
