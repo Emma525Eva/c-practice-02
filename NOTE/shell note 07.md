@@ -208,3 +208,104 @@ bg
 让暂停的任务在后台继续运行。
 
 ### 三、signal() 函数
+
+#### 1.函数原型
+
+```c
+#include <signal.h>
+void (*signal(int signum,void(*handler)(int)))(int);
+```
+
+参数：
+
+- `signum`:要处理的信号；
+- `handler`:收到信号后执行的处理方式。
+
+返回值：
+
+- 成功：返回之前设置的信号处理方式；
+- 失败：返回`SIG_ERR`。
+
+#### 2.示例
+
+```c
+#include <stdio.h>
+#include <signal.h>
+#include <unistd.h>
+void handle_sigint(int sig)
+{
+    printf("收到 SIGINT 信号！\n");
+}
+int main(void)
+{
+    signal(SIGINT, handle_sigint);
+    while (1)
+    {
+        printf("程序正在运行...\n");
+        sleep(1);
+    }
+    return 0;
+}
+```
+
+编译：
+
+```bash
+gcc -Wall -Wextra -std=c11 signal.c -o signal
+```
+
+运行：
+
+```bash
+./signal
+```
+
+按下 `Ctrl+C`。
+
+可能看到：
+
+```
+程序正在运行...
+程序正在运行...
+程序正在运行...
+收到 SIGINT 信号！
+程序正在运行...
+```
+
+发现：**按下 Ctrl+C 后，程序没有退出。**
+
+因为使用：
+
+```c
+signal(SIGINT, handle_sigint);
+```
+
+告诉操作系统：收到` SIGINT `时，执行 `handle_sigint()`，而不是执行默认的终止操作。
+
+#### 3. signal() 的特殊参数
+
+`signal()` 的第二个参数除了函数指针，还可以使用两个特殊值。
+
+**SIG_DFL**
+
+表示使用默认处理方式。
+
+```c
+signal(SIGINT, SIG_DFL);
+```
+
+例如 `SIGINT` 的默认行为就是终止进程。
+
+**SIG_IGN**
+
+表示忽略这个信号。
+
+```c
+signal(SIGINT, SIG_IGN);
+```
+
+运行程序后按 `Ctrl+C`，程序通常不会因为 `SIGINT` 而退出。
+
+注意：**`SIGKILL`和 `SIGSTOP` 不能被忽略，也不能被捕获**。
+
+### 四、`sigaction()` 函数
