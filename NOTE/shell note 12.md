@@ -723,3 +723,442 @@ else {
   `NULL`表示暂时不保存退出状态；
 
   最后一个参数`0`不是阻塞等待，直到子进程结束。
+
+
+  #### 模块五：输入输出重定向
+
+文件：`redirect.c`
+
+| 函数                      | 作用             |
+| ------------------------- | ---------------- |
+| `apply_input_redirect()`  | 实现 `<`         |
+| `apply_output_redirect()` | 实现 `>`         |
+| `apply_append_redirect()` | 实现 `>>`        |
+| `apply_redirection()`     | 统一处理重定向   |
+| `restore_stdio()`         | 恢复标准输入输出 |
+
+这部分主要使用：
+
+```c
+open();
+close();
+dup();
+dup2();
+```
+
+**输入重定向** `<`
+
+例如：
+
+```b
+cat < 1.txt
+```
+
+核心实现：
+
+```
+int fd = open("1.txt", O_RDONLY);
+
+if (fd < 0) {
+    perror("open");
+    return -1;
+}
+
+if (dup2(fd, STDIN_FILENO) < 0) {
+    perror("dup2");
+    close(fd);
+    return -1;
+}
+
+close(fd);
+```
+
+解释：
+
+```c
+int fd=open("1.txt",O_RDONLY);
+```
+
+- `open`：系统调用；
+- `1.txt`：要作为输入源的文件；
+- `O_RDONLY`：只读打开；
+- `fd`：新分配的文件描述符，比如是`3`；
+- `fd<0`：打开失败，返回`-1`，设置`errno`；
+
+```c
+if(dup2(fd,STDIN_FILENO)<0){
+ perror("dup2");
+ close(fd);
+ return -1;
+}
+```
+
+- `STDIN_FILENO`：就是`0`（标准输入）；
+- `dup2(fd,0)`：如果`0`原本指向终端，先关闭原来的`0`，再让文件描述符`0`指向`1.txt`；
+- `dup2`成功后：`0`->1.txt  `3`->1.txt
+- 返回值：成功返回新描述符（这里就是`0`），失败返回`-1`。
+
+它相当于将：
+
+```
+标准输入 0
+```
+
+替换为：
+
+```
+文件 1.txt
+```
+
+**输出重定向** `>`
+
+例如：
+
+```b
+echo hello > 1.txt
+```
+
+核心实现：
+
+```c
+int fd = open("1.txt",O_WRONLY | O_CREAT | O_TRUNC,0644);
+```
+
+然后：
+
+```c
+dup2(fd, STDOUT_FILENO);
+close(fd);
+```
+
+解释：
+
+- `O_WRONLY`：只写；
+- `O_CREAT`：文件不存在就创建；
+- `O_TRUNC`：文件已经存在就直接清空内容，长度变0；
+- `0644`：新建文件权限，`6` 所有者读写，`4` 同组只读，`4` 其他人只读；
+- `STDOUT_FILENO`：就是`1`（标准输出）。
+
+**追加重定向** `>>`
+
+例如：
+
+```b
+echo hello >> 1.txt
+```
+
+核心实现：
+
+```c
+int fd = open("1.txt",O_WRONLY | O_CREAT | O_APPEND,0644);
+```
+
+解释：
+
+- `O_APPEND`:追加模式。
+
+区别在于：
+
+| 运算符 | 打开文件的标志 | 作用 |
+| ------ | -------------- | ---- |
+| `>`    | `O_TRUNC`      | 覆盖 |
+| `>>`   | `O_APPEND`     | 追加 |
+| `<`    | `O_RDONLY`     | 读取 |
+
+**特别注意：重定向和管道的组合必须有明确的优先级。**
+
+例如：
+
+```b
+cat < 1.txt | grep abc | wc -l > 2.txt
+```
+
+第一个进程：
+
+```
+stdin = 1.txt
+stdout = 管道1写端
+```
+
+第二个进程：
+
+```
+stdin = 管道1读端
+stdout = 管道2写端
+```
+
+第三个进程：
+
+```
+stdin = 管道2读端
+stdout = 2.txt
+```
+
+因此，每个子进程需要按照以下顺序设置文件描述符：
+
+1. 设置管道输入输出。
+2. 设置该命令允许的文件重定向。
+3. 关闭不再需要的文件描述符。
+4. 调用 `execvp()`。
+
+#### 模块六：多级管道
+
+文件：`pipeline.c`
+
+| 函数                       | 作用                   |
+| -------------------------- | ---------------------- |
+| `execute_pipeline()`       | 执行整条管道           |
+| `create_pipes()`           | 创建管道               |
+| `execute_pipeline_child()` | 执行管道中的一个子命令 |
+| `connect_pipe()`           | 连接管道输入输出       |
+| `close_all_pipes()`        | 关闭所有管道文件描述符 |
+| `wait_pipeline()`          | 等待所有管道子进程     |
+
+例如：
+
+```b
+cat 1.txt | grep abc | wc -l
+```
+
+需要：
+
+```c
+int pipefd[2][2];
+```
+
+两个管道，每个管道有两个文件描述符。
+
+- `pipefd[i][0]`：读端。
+- `pipefd[i][1]`：写端。
+
+对于 N 个命令，需要 N-1 个管道。
+
+推荐执行算法：
+
+```
+1. 根据命令数量创建 N-1 个管道
+
+2. 循环创建 N 个子进程
+
+3. 对于第 i 个子进程：
+   如果 i > 0：
+       将前一个管道的读端连接到 stdin
+
+   如果 i < N-1：
+       将当前管道的写端连接到 stdout
+
+   如果是第一个命令：
+       处理输入重定向
+
+   如果是最后一个命令：
+       处理输出重定向
+
+   关闭所有不需要的管道描述符
+
+   execvp() 执行命令
+
+4. 父进程关闭所有管道描述符
+
+5. 等待所有子进程结束
+```
+
+这里有一个非常重要的细节：
+
+**父进程和子进程都必须正确关闭管道文件描述符。**
+
+否则可能出现：
+
+```b
+cat 1.txt | grep abc
+```
+
+命令一直不结束的问题。
+
+原因是某些进程仍然持有管道写端，导致读取端一直无法收到 EOF。
+
+#### 模块七：内置命令
+
+文件：`builtin.c`
+
+建议至少实现以下函数：
+
+| 函数                | 作用               |
+| ------------------- | ------------------ |
+| `is_builtin()`      | 判断是否为内置命令 |
+| `execute_builtin()` | 分发内置命令       |
+| `builtin_cd()`      | 切换目录           |
+| `builtin_pwd()`     | 获取当前目录       |
+| `builtin_exit()`    | 退出 Shell         |
+| `builtin_echo()`    | 输出文本           |
+| `builtin_export()`  | 设置环境变量       |
+| `builtin_unset()`   | 删除环境变量       |
+
+#### 模块八：后台运行
+
+文件：`executor.c`、`pipeline.c`
+
+需要实现：
+
+| 函数                      | 作用               |
+| ------------------------- | ------------------ |
+| `execute_background()`    | 执行后台命令       |
+| `add_job()`               | 添加后台任务       |
+| `remove_job()`            | 删除已结束任务     |
+| `check_background_jobs()` | 检查后台进程状态   |
+| `handle_sigchld()`        | 处理子进程结束信号 |
+
+例如：
+
+```b
+sleep 100 &
+```
+
+正常执行：
+
+```
+Shell
+  |
+  fork()
+  |
+子进程执行 sleep 100
+  |
+父进程不等待
+  |
+立即返回命令提示符
+```
+
+这里需要区分：
+
+```c
+waitpid(pid, &status, 0);
+```
+
+和：
+
+```c
+waitpid(pid, &status, WNOHANG);
+```
+
+区别：
+
+- `0`：阻塞等待。
+- `WNOHANG`：不阻塞，子进程还没结束就立即返回。
+
+后台运行时，不能让 Shell 一直等待后台进程。
+
+同时要注意，后台运行的不只是普通命令，也可以是一整条管道：
+
+```b
+cat 1.txt | grep abc | wc -l &
+```
+
+这种情况下应该把整条 Pipeline 当作一个后台作业管理。
+
+#### 模块九：信号处理
+
+文件：`signal.c`
+
+需要实现：
+
+| 函数                      | 作用                   |
+| ------------------------- | ---------------------- |
+| `init_signals()`          | 初始化信号处理         |
+| `handle_sigint()`         | 处理 SIGINT            |
+| `handle_sigchld()`        | 处理 SIGCHLD           |
+| `restore_child_signals()` | 恢复子进程信号默认行为 |
+
+主要使用：
+
+```c
+sigaction();
+sigemptyset();
+sigaddset();
+sigprocmask();
+```
+
+需要认识的信号：
+
+| 信号      | 作用               |
+| --------- | ------------------ |
+| `SIGINT`  | Ctrl+C             |
+| `SIGTERM` | 终止进程           |
+| `SIGCHLD` | 子进程状态发生变化 |
+| `SIGTSTP` | Ctrl+Z             |
+
+**Ctrl+C 应该如何处理？**
+
+要求：
+
+```
+Ctrl+C 不能终止 Shell
+```
+
+但是有一个重要区别：
+
+**不能终止 Shell，不代表不能终止正在运行的命令。**
+
+例如：
+
+```
+sleep 100
+```
+
+当用户按下 Ctrl+C：
+
+- Shell 应该继续运行。
+- 前台的 `sleep` 应该能够被中断。
+
+因此：
+
+| 进程           | SIGINT 处理                      |
+| -------------- | -------------------------------- |
+| Shell 父进程   | 忽略 SIGINT 或采用适当的处理方式 |
+| 普通前台子进程 | 恢复 SIGINT 默认行为             |
+| 后台子进程     | 按后台任务策略处理               |
+
+特别提醒：如果 Shell 只是忽略 SIGINT，而没有给子进程恢复默认信号处理，子进程可能也会忽略 Ctrl+C。
+
+**SIGCHLD 的作用**
+
+例如：
+
+```b
+sleep 5 &
+```
+
+五秒后，子进程结束。操作系统向父进程发送 `SIGCHLD`。
+
+Shell 可以通过：
+
+```c
+waitpid(-1, &status, WNOHANG);
+```
+
+回收已经结束的子进程，避免产生僵尸进程。
+
+注意：信号处理函数中不要直接执行 `printf()`、`malloc()` 等不适合在异步信号处理环境中调用的操作。更稳妥的做法是设置一个 `volatile sig_atomic_t` 标志，由 Shell 主循环负责回收子进程。
+
+#### 模块十：辅助函数和内存管理
+
+文件：`utils.c`
+
+| 函数                | 作用             |
+| ------------------- | ---------------- |
+| `get_current_dir()` | 获取当前工作目录 |
+| `safe_malloc()`     | 安全分配内存     |
+| `safe_realloc()`    | 安全重新分配内存 |
+| `safe_strdup()`     | 复制字符串       |
+| `free_command()`    | 释放 Command     |
+| `free_pipeline()`   | 释放 Pipeline    |
+| `print_error()`     | 统一输出错误     |
+| `is_empty_line()`   | 判断空命令       |
+| `trim_whitespace()` | 去除多余空白     |
+
+建议规定：
+
+- Lexer 负责分配 Token 字符串，`free_tokens()` 负责释放。
+- Parser 负责分配 Command 和 Pipeline，`free_pipeline()` 负责释放。
+- 执行器只读取解析结果，不擅自释放 Parser 拥有的内存。
+- 主循环在执行完成后统一释放 Pipeline 和 Token。
+
+这样可以减少重复释放、内存泄漏和悬空指针。
